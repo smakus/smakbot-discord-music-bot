@@ -65,6 +65,7 @@ from .constants import (
 from .constants import VERSION as BOTVERSION
 from .constants import (
     VOICE_CLIENT_MAX_RETRY_CONNECT,
+    VOICE_CLIENT_RECONNECT_GRACE,
     VOICE_CLIENT_RECONNECT_TIMEOUT,
 )
 from .constructs import ErrorResponse, GuildSpecificData, MusicBotResponse, Response
@@ -9171,6 +9172,27 @@ class MusicBot(discord.Client):
                 if player.is_paused:
                     player.resume()
 
+    async def _voice_reconnected(
+        self, guild: discord.Guild, vc: discord.VoiceClient
+    ) -> Optional[float]:
+        """
+        Wait up to VOICE_CLIENT_RECONNECT_GRACE seconds for discord.py to finish
+        reconnecting `vc`. Returns the seconds it took, or None when it did not
+        come back (or was replaced or disconnected for good meanwhile).
+        The audio player pauses while disconnected and resumes on reconnect.
+        """
+        start = time.monotonic()
+        while time.monotonic() - start < VOICE_CLIENT_RECONNECT_GRACE:
+            await asyncio.sleep(0.5)
+            if guild.voice_client is not vc or guild.id not in self.players:
+                return None
+            if vc.is_connected():
+                return time.monotonic() - start
+            state = vc._connection.state  # pylint: disable=protected-access
+            if state.name.lower() == "disconnected":
+                return None
+        return None
+
     async def _handle_api_disconnect(self, before: discord.VoiceState) -> bool:
         """
         Method called from on_voice_state_update when MusicBot is disconnected from voice.
@@ -9194,14 +9216,50 @@ class MusicBot(discord.Client):
             state = o_vc._connection.state  # pylint: disable=protected-access
 
         # These conditions are met when API terminates a voice client.
-        # This could be a user initiated disconnect, but we have no way to tell.
-        # Normally VoiceClients should auto-reconnect. However attempting to wait
-        # by using VoiceClient.wait_until_connected() never seems to resolve.
+        # This could be a user initiated disconnect, or discord.py reconnecting:
+        # when Discord moves the call to another voice server, discord.py
+        # leaves the channel and joins it again by itself, and this event sees
+        # the "left" half. VoiceClient.wait_until_connected() blocks the event
+        # loop (a threading wait), so it could never see that reconnect finish;
+        # we poll instead (_voice_reconnected).
         if (
             o_guild is not None
             and ((o_vc and not o_vc.is_connected()) or o_vc is None)
             and o_guild.id in self.players
         ):
+            reconnecting = state is not None and state.name.lower() != "disconnected"
+            if reconnecting and o_vc is not None:
+                log.info(
+                    "Voice connection dropped in: %(guild)s/%(channel)s (Code: %(code)s) [S:%(state)s], "
+                    "waiting up to %(grace)ss for it to reconnect",
+                    {
+                        "guild": o_guild.name,
+                        "channel": before.channel.name,
+                        "code": close_code,
+                        "state": state.name.upper() if state else None,
+                        "grace": VOICE_CLIENT_RECONNECT_GRACE,
+                    },
+                )
+                waited = await self._voice_reconnected(o_guild, o_vc)
+                if waited is not None:
+                    log.info(
+                        "Voice connection came back after %(secs).1fs in: %(guild)s/%(channel)s, playback continues",
+                        {
+                            "secs": waited,
+                            "guild": o_guild.name,
+                            "channel": before.channel.name,
+                        },
+                    )
+                    return True
+                log.warning(
+                    "Voice connection did not come back within %(grace)ss in: %(guild)s/%(channel)s",
+                    {
+                        "grace": VOICE_CLIENT_RECONNECT_GRACE,
+                        "guild": o_guild.name,
+                        "channel": before.channel.name,
+                    },
+                )
+
             log.info(
                 "Disconnected from voice by Discord API in: %(guild)s/%(channel)s (Code: %(code)s) [S:%(state)s]",
                 {
@@ -9213,8 +9271,12 @@ class MusicBot(discord.Client):
             )
             await self.disconnect_voice_client(o_guild)
 
-            # reconnect if the guild is configured to auto-join.
-            if self.server_data[o_guild.id].auto_join_channel is not None:
+            # Join again if the guild is configured to auto-join, or if this
+            # was a reconnect that didn't finish (nobody disconnected us).
+            if (
+                self.server_data[o_guild.id].auto_join_channel is not None
+                or reconnecting
+            ):
                 # Look for the last channel we were in.
                 target_channel = self.get_channel(before.channel.id)
                 if not target_channel:
@@ -9238,7 +9300,7 @@ class MusicBot(discord.Client):
                     return True
 
                 log.info(
-                    "Reconnecting to auto-joined guild on channel:  %s",
+                    "Rejoining voice channel:  %s",
                     target_channel,
                 )
                 try:
