@@ -140,6 +140,10 @@ VOICE_CLIENT_RECONNECT_TIMEOUT: int = 5
 # Maximum number of retry attempts to make for VoiceClient connection.
 # Each retry increases the timeout by multiplying attempts by the above timeout.
 VOICE_CLIENT_MAX_RETRY_CONNECT: int = 5
+# Seconds to let discord.py finish reconnecting a dropped voice connection
+# (e.g. when Discord moves the call to another voice server) before MusicBot
+# gives up on it, tears the player down and joins the channel again.
+VOICE_CLIENT_RECONNECT_GRACE: int = 15
 
 # Maximum number of seconds to wait for HEAD request on media files.
 DEFAULT_MAX_INFO_REQUEST_TIMEOUT: int = 10
