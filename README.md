@@ -165,8 +165,7 @@ With `StatusApiPort` set, smakbot answers `GET http://localhost:8896/now-playing
   "requested_by": "smakus",
   "elapsed": 73.2,
   "duration": 212.0,
-  "voice_channel": "Talk Soup",
-  "up_next": ["Kiss From a Rose", "Prayer for the Dying"]
+  "voice_channel": "Talk Soup"
 }
 ```
 
@@ -197,7 +196,6 @@ When nothing is playing, it answers `{"playing": false}`. `artist` and `track` a
 - `songs` lists at most 50. `count` and the times always cover the whole queue.
 - `unknown_durations` counts songs with no known length, such as live streams. The times leave those out, and songs after one have no `starts_in`.
 - `repeat` is `off`, `song` or `queue`. While it repeats, the music never ends, so `ends_in` is `null`.
-- `up_next` in `/now-playing` is kept for older clients. Use `/queue` instead.
 
 `GET http://localhost:8896/top-songs?count=5` lists the most played songs, the same list `!playtop` queues (`count` 1–50, default 10):
 

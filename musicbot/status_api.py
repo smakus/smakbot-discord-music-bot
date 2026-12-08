@@ -8,11 +8,9 @@ Answers JSON for that guild's player (or the first one, without ?guild):
 
     {"playing": true, "paused": false, "title": "...", "artist": "...",
      "track": "...", "uploader": "...", "url": "...", "requested_by": "...",
-     "elapsed": 73.2, "duration": 212.0, "voice_channel": "...",
-     "up_next": ["...", "..."]}
+     "elapsed": 73.2, "duration": 212.0, "voice_channel": "..."}
 
-or {"playing": false} when nothing is. ("up_next" is kept for older
-clients; /queue has the whole queue.)
+or {"playing": false} when nothing is. What comes next is in /queue.
 
     GET /queue[?guild=<id>]
 
@@ -77,7 +75,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-UP_NEXT_MAX = 5
 QUEUE_LIST_MAX = 50
 TOP_SONGS_MAX = 50
 
@@ -114,7 +111,6 @@ def describe_player(player: "MusicPlayer") -> Dict[str, Any]:
         "elapsed": round(player.progress, 1),
         "duration": entry.duration,
         "voice_channel": channel.name if channel else None,
-        "up_next": [e.title for e in list(player.playlist.entries)[:UP_NEXT_MAX]],
     }
 
 
