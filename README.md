@@ -165,12 +165,37 @@ With `StatusApiPort` set, smakbot answers `GET http://localhost:8896/now-playing
   "requested_by": "smakus",
   "elapsed": 73.2,
   "duration": 212.0,
-  "voice_channel": "Talk Soup",
-  "up_next": ["Kiss From a Rose", "Prayer for the Dying"]
+  "voice_channel": "Talk Soup"
 }
 ```
 
 When nothing is playing, it answers `{"playing": false}`. `artist` and `track` appear when YouTube provides them.
+
+`GET /queue` (same `?guild=`) gives the player's whole state: the current song, everything queued after it, and how long until the music ends. Times are in seconds.
+
+```json
+{
+  "playing": true,
+  "paused": false,
+  "repeat": "off",
+  "now_playing": {"title": "Seal - Crazy (Official Music Video)", "requested_by": "smakus",
+                  "elapsed": 73.2, "duration": 212.0, "remaining": 138.8, "...": "..."},
+  "queue": {
+    "count": 2,
+    "duration": 517.0,
+    "ends_in": 655.8,
+    "unknown_durations": 0,
+    "songs": [
+      {"position": 1, "title": "Kiss From a Rose", "requested_by": "Luna", "duration": 288.0, "starts_in": 138.8},
+      {"position": 2, "title": "Prayer for the Dying", "requested_by": "smakus", "duration": 229.0, "starts_in": 426.8}
+    ]
+  }
+}
+```
+
+- `songs` lists at most 50. `count` and the times always cover the whole queue.
+- `unknown_durations` counts songs with no known length, such as live streams. The times leave those out, and songs after one have no `starts_in`.
+- `repeat` is `off`, `song` or `queue`. While it repeats, the music never ends, so `ends_in` is `null`.
 
 `GET http://localhost:8896/top-songs?count=5` lists the most played songs, the same list `!playtop` queues (`count` 1–50, default 10):
 

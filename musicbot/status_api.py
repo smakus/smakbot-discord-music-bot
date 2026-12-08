@@ -8,10 +8,30 @@ Answers JSON for that guild's player (or the first one, without ?guild):
 
     {"playing": true, "paused": false, "title": "...", "artist": "...",
      "track": "...", "uploader": "...", "url": "...", "requested_by": "...",
-     "elapsed": 73.2, "duration": 212.0, "voice_channel": "...",
-     "up_next": ["...", "..."]}
+     "elapsed": 73.2, "duration": 212.0, "voice_channel": "..."}
 
-or {"playing": false} when nothing is.
+or {"playing": false} when nothing is. What comes next is in /queue.
+
+    GET /queue[?guild=<id>]
+
+The player's whole state: what is playing, everything queued after it, and
+how long until the queue runs out (seconds):
+
+    {"playing": true, "paused": false, "repeat": "off",
+     "now_playing": {"title": "...", "artist": "...", "track": "...",
+                     "uploader": "...", "url": "...", "requested_by": "...",
+                     "elapsed": 73.2, "duration": 212.0, "remaining": 138.8},
+     "queue": {"count": 12, "duration": 2460.0, "ends_in": 2598.8,
+               "unknown_durations": 0,
+               "songs": [{"position": 1, "title": "...", "requested_by": "...",
+                          "duration": 225.0, "starts_in": 138.8}, ...]}}
+
+"songs" lists at most 50; "count" and the times cover the whole queue.
+"unknown_durations" counts songs with no known length (streams), which the
+times leave out. "repeat" is "off", "song" or "queue"; while it repeats the
+queue never ends, so "ends_in" is null. Nothing playing: "now_playing" is
+null, and with an empty queue too {"playing": false, ...} still carries the
+"queue" block (count 0).
 
     GET /top-songs[?count=<n>]
 
@@ -55,7 +75,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-UP_NEXT_MAX = 5
+QUEUE_LIST_MAX = 50
 TOP_SONGS_MAX = 50
 
 
@@ -91,7 +111,93 @@ def describe_player(player: "MusicPlayer") -> Dict[str, Any]:
         "elapsed": round(player.progress, 1),
         "duration": entry.duration,
         "voice_channel": channel.name if channel else None,
-        "up_next": [e.title for e in list(player.playlist.entries)[:UP_NEXT_MAX]],
+    }
+
+
+def _seconds(value: Any) -> Optional[float]:
+    """A duration in seconds, or None when unknown."""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    return round(seconds, 1) if seconds > 0 else None
+
+
+def describe_queue(player: Optional["MusicPlayer"]) -> Dict[str, Any]:
+    """The player's whole state: now playing, the queue, and its timings."""
+    entry = player.current_entry if player else None
+    playing = bool(
+        player and entry is not None and (player.is_playing or player.is_paused)
+    )
+    repeat = "off"
+    if player and player.repeatsong:
+        repeat = "song"
+    elif player and player.loopqueue:
+        repeat = "queue"
+
+    now = None
+    clock: Optional[float] = 0.0  # seconds until the next queued song starts
+    if playing and player and entry is not None:
+        author = getattr(entry, "author", None)
+        duration = _seconds(entry.duration)
+        elapsed = round(player.progress, 1)
+        remaining = round(max(0.0, duration - elapsed), 1) if duration else None
+        now = {
+            "title": entry.title,
+            "artist": _info(entry, "artist") or _info(entry, "creator"),
+            "track": _info(entry, "track"),
+            "uploader": _info(entry, "uploader") or _info(entry, "channel"),
+            "url": entry.url,
+            "requested_by": author.display_name if author else None,
+            "elapsed": elapsed,
+            "duration": duration,
+            "remaining": remaining,
+        }
+        clock = remaining
+
+    queued = list(player.playlist.entries) if player else []
+    songs = []
+    total = 0.0
+    unknown = 0
+    for position, item in enumerate(queued, start=1):
+        duration = _seconds(item.duration)
+        if position <= QUEUE_LIST_MAX:
+            author = getattr(item, "author", None)
+            songs.append(
+                {
+                    "position": position,
+                    "title": item.title,
+                    "requested_by": author.display_name if author else None,
+                    "duration": duration,
+                    "starts_in": round(clock, 1) if clock is not None else None,
+                }
+            )
+        if duration is None:
+            unknown += 1
+            clock = None  # songs after one of unknown length have no start time
+        else:
+            total += duration
+            if clock is not None:
+                clock += duration
+
+    ends_in: Optional[float] = None
+    if repeat == "off":
+        current_left = now["remaining"] if now else 0.0
+        if current_left is not None:
+            ends_in = round(current_left + total, 1)
+
+    return {
+        "playing": playing,
+        "paused": bool(player and player.is_paused),
+        "repeat": repeat,
+        "now_playing": now,
+        "queue": {
+            "count": len(queued),
+            "duration": round(total, 1),
+            "ends_in": ends_in,
+            "unknown_durations": unknown,
+            "songs": songs,
+        },
     }
 
 
@@ -134,16 +240,22 @@ def user_top_songs(
 
 
 async def start_status_api(bot: "MusicBot", port: int) -> web.AppRunner:
-    """Serve /now-playing, /top-songs and /top-requesters on 0.0.0.0:port (inside the container)."""
+    """Serve /now-playing, /queue, /top-songs and /top-requesters on 0.0.0.0:port (inside the container)."""
+
+    def player_for(request: web.Request) -> Optional["MusicPlayer"]:
+        guild_id = request.query.get("guild")
+        if guild_id and guild_id.isdigit():
+            return bot.players.get(int(guild_id))
+        if bot.players:
+            return next(iter(bot.players.values()))
+        return None
 
     async def now_playing(request: web.Request) -> web.Response:
-        guild_id = request.query.get("guild")
-        player = None
-        if guild_id and guild_id.isdigit():
-            player = bot.players.get(int(guild_id))
-        elif bot.players:
-            player = next(iter(bot.players.values()))
+        player = player_for(request)
         return web.json_response(describe_player(player) if player else {"playing": False})
+
+    async def queue(request: web.Request) -> web.Response:
+        return web.json_response(describe_queue(player_for(request)))
 
     async def top(request: web.Request) -> web.Response:
         try:
@@ -168,10 +280,14 @@ async def start_status_api(bot: "MusicBot", port: int) -> web.AppRunner:
 
     app = web.Application()
     app.router.add_get("/now-playing", now_playing)
+    app.router.add_get("/queue", queue)
     app.router.add_get("/top-songs", top)
     app.router.add_get("/top-requesters", requesters)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", port).start()
-    log.info("Status API: http://0.0.0.0:%s/now-playing, /top-songs and /top-requesters", port)
+    log.info(
+        "Status API: http://0.0.0.0:%s/now-playing, /queue, /top-songs and /top-requesters",
+        port,
+    )
     return runner
