@@ -271,6 +271,23 @@ class MusicPlayer(EventEmitter, Serializable):
             return
         played = self.session_progress
         duration = entry.duration or 0
+        # A live stream: counted as a listen of its channel, not as a song play.
+        if isinstance(entry, StreamPlaylistEntry) and not duration:
+            if played >= CACHE_MIN_PLAY_SECONDS:
+                self._play_counted = True
+                info = getattr(entry, "info", None)
+                key = (info.get("somafm_id", None) if info is not None else None) or entry.url
+                title = (info.get("somafm_channel", None) if info is not None else None) or entry.title
+                author = getattr(entry, "author", None)
+                try:
+                    self.bot.stream_history.record(
+                        key, title, played,
+                        author.id if author is not None else None,
+                        author.display_name if author is not None else "",
+                    )
+                except Exception:  # pylint: disable=broad-exception-caught
+                    log.warning("Could not record a stream listen.", exc_info=True)
+            return
         if played >= min(CACHE_MIN_PLAY_SECONDS, duration * 0.9 or CACHE_MIN_PLAY_SECONDS):
             self._play_counted = True
             self.bot.filecache.record_play(

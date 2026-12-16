@@ -78,6 +78,7 @@ from .opus_loader import load_opus_lib
 from .permissions import PermissionGroup, Permissions, PermissionsDefaults
 from .player import MusicPlayer
 from .request_history import REQUEST_HISTORY_FILE, RequestHistory, not_a_request
+from .stream_history import STREAM_HISTORY_FILE, StreamHistory
 from . import somafm
 from .status_api import start_status_api
 from .playlist import Playlist
@@ -231,6 +232,10 @@ class MusicBot(discord.Client):
         # Smakbot: who asked for which songs (request_history.py), in the config folder.
         self.request_history = RequestHistory(
             self.config.config_file.parent / REQUEST_HISTORY_FILE
+        )
+        # Smakbot: the most streamed radio channels (stream_history.py), kept apart.
+        self.stream_history = StreamHistory(
+            self.config.config_file.parent / STREAM_HISTORY_FILE
         )
         self.downloader = downloader.Downloader(self)
 
@@ -4957,6 +4962,28 @@ class MusicBot(discord.Client):
             "skip the stream to hear the next song.",
             ssd_,
         ) % {"stream": stream.title}
+
+    @command_helper(
+        usage=["{cmd} [COUNT]"],
+        desc=_Dd("Smakbot: the most streamed radio channels (SomaFM), kept apart from song plays.\n"),
+    )
+    async def cmd_topstreams(
+        self, ssd_: Optional[GuildSpecificData], count: str = "10"
+    ) -> CommandResponse:
+        """The most streamed channels, how often and how long."""
+        try:
+            n = max(1, min(50, int(count)))
+        except ValueError:
+            n = 10
+        rows = self.stream_history.top(n)
+        if not rows:
+            return Response(_D("No streams have been listened to yet.", ssd_))
+        lines = [
+            f"{i}. **{r['title']}**: {r['plays']} time{'s' if r['plays'] != 1 else ''}, "
+            f"{r['minutes']} min" + (f" (mostly {r['top_listener']})" if r["top_listener"] else "")
+            for i, r in enumerate(rows, start=1)
+        ]
+        return Response(_D("Most streamed channels:", ssd_) + "\n" + "\n".join(lines))
 
     # Smakbot: SomaFM internet radio (somafm.py).
     @command_helper(
