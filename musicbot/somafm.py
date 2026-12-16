@@ -12,6 +12,10 @@ to read an endless stream).
 
 The channel list is cached for CHANNELS_TTL; if SomaFM can't be reached, the
 last list is used when there is one.
+
+While a channel plays, now_playing() reads what's on it from SomaFM's song
+list (artist, title, album), polled every NOW_PLAYING_POLL seconds by the bot:
+it becomes the Discord status and the status API's artist/track.
 """
 
 import difflib
@@ -26,6 +30,8 @@ log = logging.getLogger(__name__)
 
 CHANNELS_URL = "https://api.somafm.com/channels.json"
 CHANNELS_TTL = 6 * 3600
+SONGS_URL = "https://api.somafm.com/songs/{id}.json"
+NOW_PLAYING_POLL = 20
 TIMEOUT = aiohttp.ClientTimeout(total=10)
 
 Channel = Dict[str, Any]
@@ -160,3 +166,22 @@ async def stream_url(session: aiohttp.ClientSession, channel: Channel) -> Option
             if url:
                 return url
     return None
+
+
+async def now_playing(session: aiohttp.ClientSession, channel_id: str) -> Optional[Dict[str, str]]:
+    """The track on a channel now, {artist, title, album}, or None."""
+    async with session.get(SONGS_URL.format(id=channel_id), timeout=TIMEOUT) as res:
+        res.raise_for_status()
+        data = await res.json(content_type=None)
+    songs = data.get("songs") or []
+    if not songs:
+        return None
+    song = songs[0]
+    title = str(song.get("title") or "").strip()
+    if not title:
+        return None
+    return {
+        "artist": str(song.get("artist") or "").strip(),
+        "title": title,
+        "album": str(song.get("album") or "").strip(),
+    }

@@ -8,7 +8,7 @@ Answers JSON for that guild's player (or the first one, without ?guild):
 
     {"playing": true, "paused": false, "title": "...", "artist": "...",
      "track": "...", "uploader": "...", "url": "...", "requested_by": "...",
-     "elapsed": 73.2, "duration": 212.0, "voice_channel": "..."}
+     "elapsed": 73.2, "duration": 212.0, "stream": false, "voice_channel": "..."}
 
 or {"playing": false} when nothing is. What comes next is in /queue.
 
@@ -27,6 +27,8 @@ how long until the queue runs out (seconds):
                           "duration": 225.0, "starts_in": 138.8}, ...]}}
 
 "songs" lists at most 50; "count" and the times cover the whole queue.
+"stream" (now playing and each queued song) is true for a live stream, which
+plays until skipped, so everything queued after it waits.
 "unknown_durations" counts songs with no known length (streams), which the
 times leave out. "repeat" is "off", "song" or "queue"; while it repeats the
 queue never ends, so "ends_in" is null. Nothing playing: "now_playing" is
@@ -110,8 +112,14 @@ def describe_player(player: "MusicPlayer") -> Dict[str, Any]:
         "requested_by": author.display_name if author else None,
         "elapsed": round(player.progress, 1),
         "duration": entry.duration,
+        "stream": _is_stream(entry),
         "voice_channel": channel.name if channel else None,
     }
+
+
+def _is_stream(entry: Any) -> bool:
+    """A live stream (SomaFM, !stream): no known length, plays until skipped."""
+    return type(entry).__name__ == "StreamPlaylistEntry" and _seconds(entry.duration) is None
 
 
 def _seconds(value: Any) -> Optional[float]:
@@ -152,6 +160,7 @@ def describe_queue(player: Optional["MusicPlayer"]) -> Dict[str, Any]:
             "elapsed": elapsed,
             "duration": duration,
             "remaining": remaining,
+            "stream": _is_stream(entry),
         }
         clock = remaining
 
@@ -169,6 +178,7 @@ def describe_queue(player: Optional["MusicPlayer"]) -> Dict[str, Any]:
                     "title": item.title,
                     "requested_by": author.display_name if author else None,
                     "duration": duration,
+                    "stream": _is_stream(item),
                     "starts_in": round(clock, 1) if clock is not None else None,
                 }
             )
