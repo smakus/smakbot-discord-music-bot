@@ -1,9 +1,9 @@
 """
 Smakbot: streams are counted as "most streamed channels", not as song
-requests or song plays. Offline; run in the image (see test_somafm.py).
+requests or song plays. Offline; run in the image (see test_radio.py).
 
 These run the real Playlist._record_request and MusicPlayer._count_play on a
-stream entry built the way !somafm builds it, with stand-ins only for the
+station's stream entry, built as the stream command builds it, with stand-ins only for the
 bot's stores.
 """
 
@@ -12,7 +12,11 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-from musicbot import somafm
+from musicbot.logs import install_logger
+
+install_logger()  # smakbot's log levels (log.noise …), before any musicbot logger exists, as run.py does
+
+from musicbot import radio
 from musicbot.downloader import YtdlpResponseDict
 from musicbot.entry import StreamPlaylistEntry
 from musicbot.player import MusicPlayer
@@ -23,7 +27,7 @@ URL = "https://ice2.somafm.com/groovesalad-256-mp3"
 
 
 def somafm_entry(author=None):
-    info = YtdlpResponseDict(somafm.stream_info({"id": "groovesalad", "title": "Groove Salad"}, URL))
+    info = YtdlpResponseDict(radio.stream_info(radio.make_station("SomaFM", "groovesalad", "Groove Salad", "https://somafm.com/groovesalad/"), URL))
     entry = StreamPlaylistEntry(object(), info)
     entry.author = author
     return entry
@@ -85,7 +89,7 @@ class CountedAsAStreamListen(unittest.TestCase):
     def test_listened_long_enough_counts_for_the_channel_not_as_a_play(self):
         p = self.player(somafm_entry(member()), 1234.5)
         MusicPlayer._count_play(p)
-        self.assertEqual(p.bot.stream_history.calls, [("groovesalad", "Groove Salad", 1234.5, 7, "smakus")])
+        self.assertEqual(p.bot.stream_history.calls, [("somafm:groovesalad", "SomaFM: Groove Salad", 1234.5, 7, "smakus")])
         self.assertEqual(p.bot.filecache.calls, [], "never a song play")
         MusicPlayer._count_play(p)
         self.assertEqual(len(p.bot.stream_history.calls), 1, "once per playback")

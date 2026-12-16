@@ -1,0 +1,14 @@
+{
+ "_comment": "Smakbot internet radio stations (musicbot/radio.py), alongside SomaFM's own channels. Each: provider, id, title, genre, description, url (the station's own page: what !stream is given) and streams (best first). Edits are picked up without a restart.",
+ "stations": [
+  {
+   "provider": "Jazz24",
+   "id": "jazz24",
+   "title": "Jazz24",
+   "genre": "jazz",
+   "description": "Jazz around the clock from KNKX Public Radio in the Seattle area.",
+   "url": "https://www.jazz24.org/",
+   "streams": ["https://knkx-live-a.edge.audiocdn.com/6285_128k"]
+  }
+ ]
+}

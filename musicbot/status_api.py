@@ -71,6 +71,27 @@ song stats above (count 1-50, default 10):
                   "plays": 4, "minutes": 152, "top_listener": "smakus",
                   "last": 1797397330.0}, ...]}
 
+    GET /stations[?genre=<text>]
+
+Every internet radio station smakbot knows (radio.py), from all providers
+alike (SomaFM, config/radio_stations.json), most listeners first where known.
+"url" is what the stream command is given to play one. genre= keeps those
+whose genre, name or description mentions it:
+
+    {"stations": [{"key": "somafm:groovesalad", "provider": "SomaFM",
+                   "id": "groovesalad", "title": "Groove Salad",
+                   "name": "SomaFM: Groove Salad", "genre": "ambient|electronica",
+                   "description": "...", "listeners": 512,
+                   "url": "https://somafm.com/groovesalad/"}, ...],
+     "unavailable": ["SomaFM"]}   ("unavailable": providers that couldn't be reached)
+
+    GET /stations?name=<as people say it>
+
+The station meant ("groove salad", "jazz 24", "secret agent on soma fm"),
+matched as smakbot matches it, or the closest few when none is:
+
+    {"station": {...} or null, "closest": [{...}, ...], "unavailable": [...]}
+
 Enabled with StatusApiPort (0 = off).
 There is no authentication: publish the port on 127.0.0.1 only.
 """
@@ -79,6 +100,8 @@ import logging
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from aiohttp import web
+
+from . import radio
 
 if TYPE_CHECKING:
     from .bot import MusicBot
@@ -127,7 +150,7 @@ def describe_player(player: "MusicPlayer") -> Dict[str, Any]:
 
 
 def _is_stream(entry: Any) -> bool:
-    """A live stream (SomaFM, !stream): no known length, plays until skipped."""
+    """A live stream (a radio station, !stream): no known length, plays until skipped."""
     return type(entry).__name__ == "StreamPlaylistEntry" and _seconds(entry.duration) is None
 
 
@@ -305,17 +328,34 @@ async def start_status_api(bot: "MusicBot", port: int) -> web.AppRunner:
         count = max(1, min(count, TOP_SONGS_MAX))
         return web.json_response({"streams": bot.stream_history.top(count)})
 
+    async def stations(request: web.Request) -> web.Response:
+        found, down = await bot.radio.stations(bot.session)
+        name = request.query.get("name", "").strip()
+        if name:
+            station, closest = radio.find_station(found, name)
+            return web.json_response({
+                "station": radio.public(station) if station else None,
+                "closest": [radio.public(s) for s in closest],
+                "unavailable": down,
+            })
+        genre = request.query.get("genre", "").strip().lower()
+        if genre:
+            found = [s for s in found if genre in f"{s['genre']} {s['name']} {s['description']}".lower()]
+        found.sort(key=lambda s: (-(s["listeners"] or 0), s["name"].lower()))
+        return web.json_response({"stations": [radio.public(s) for s in found], "unavailable": down})
+
     app = web.Application()
     app.router.add_get("/now-playing", now_playing)
     app.router.add_get("/queue", queue)
     app.router.add_get("/top-songs", top)
     app.router.add_get("/top-requesters", requesters)
     app.router.add_get("/top-streams", streams)
+    app.router.add_get("/stations", stations)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", port).start()
     log.info(
-        "Status API: http://0.0.0.0:%s/now-playing, /queue, /top-songs, /top-requesters and /top-streams",
+        "Status API: http://0.0.0.0:%s/now-playing, /queue, /top-songs, /top-requesters, /top-streams and /stations",
         port,
     )
     return runner

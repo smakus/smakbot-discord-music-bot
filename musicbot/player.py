@@ -276,8 +276,8 @@ class MusicPlayer(EventEmitter, Serializable):
             if played >= CACHE_MIN_PLAY_SECONDS:
                 self._play_counted = True
                 info = getattr(entry, "info", None)
-                key = (info.get("somafm_id", None) if info is not None else None) or entry.url
-                title = (info.get("somafm_channel", None) if info is not None else None) or entry.title
+                key = (info.get("radio_key", None) if info is not None else None) or entry.url
+                title = (info.get("radio_name", None) if info is not None else None) or entry.title
                 author = getattr(entry, "author", None)
                 try:
                     self.bot.stream_history.record(

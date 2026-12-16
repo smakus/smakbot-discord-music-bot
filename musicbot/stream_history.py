@@ -1,5 +1,5 @@
 """
-Smakbot: the most streamed radio channels (SomaFM, !somafm), kept apart from
+Smakbot: the most streamed radio stations (radio.py, any provider), kept apart from
 the song statistics.
 
 A live stream isn't a song: it has no file, so it never counted as a play,
@@ -12,7 +12,7 @@ added up too, and who asked for it.
 
 Kept in config/stream_history.json (the mounted config folder, like
 request_history.json):
-    {"channels": {"groovesalad": {"title": "Groove Salad", "plays": 4,
+    {"channels": {"somafm:groovesalad": {"title": "SomaFM: Groove Salad", "plays": 4,
         "seconds": 9120.0, "last": 1797397330.0,
         "by": {"<user id>": {"name": "smakus", "plays": 3}}}}}
 
@@ -58,7 +58,7 @@ class StreamHistory:
         user_name: str = "",
         now: Optional[float] = None,
     ) -> None:
-        """Count one listen of the channel `key` (SomaFM id), `seconds` long."""
+        """Count one listen of the station `key` ("somafm:groovesalad"; a URL for other streams), `seconds` long."""
         if not key:
             return
         chan = self.data["channels"].setdefault(
