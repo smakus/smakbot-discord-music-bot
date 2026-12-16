@@ -14,7 +14,7 @@ The channel list is cached for CHANNELS_TTL; if SomaFM can't be reached, the
 last list is used when there is one.
 
 While a channel plays, now_playing() reads what's on it from SomaFM's song
-list (artist, title, album), polled every NOW_PLAYING_POLL seconds by the bot:
+list (artist, title, album), polled once a minute (NOW_PLAYING_POLL) by the bot:
 it becomes the Discord status and the status API's artist/track.
 """
 
@@ -31,7 +31,7 @@ log = logging.getLogger(__name__)
 CHANNELS_URL = "https://api.somafm.com/channels.json"
 CHANNELS_TTL = 6 * 3600
 SONGS_URL = "https://api.somafm.com/songs/{id}.json"
-NOW_PLAYING_POLL = 20
+NOW_PLAYING_POLL = 60  # once a minute: kind to SomaFM; a track change shows up within a minute
 TIMEOUT = aiohttp.ClientTimeout(total=10)
 
 Channel = Dict[str, Any]
