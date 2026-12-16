@@ -168,6 +168,24 @@ async def stream_url(session: aiohttp.ClientSession, channel: Channel) -> Option
     return None
 
 
+def stream_info(channel: Channel, url: str) -> Dict[str, Any]:
+    """
+    The entry info for queueing a channel's stream (bot wraps it in a
+    YtdlpResponseDict). __input_subject is what a stream entry plays: without
+    it the entry has no URL and playback fails (it did, before this).
+    """
+    title = f"SomaFM: {channel.get('title', channel['id'])}"
+    return {
+        "title": title,
+        "extractor": None,
+        "url": url,
+        "__input_subject": url,
+        "__force_stream": True,
+        "somafm_id": channel["id"],
+        "somafm_channel": channel.get("title", channel["id"]),
+    }
+
+
 async def now_playing(session: aiohttp.ClientSession, channel_id: str) -> Optional[Dict[str, str]]:
     """The track on a channel now, {artist, title, album}, or None."""
     async with session.get(SONGS_URL.format(id=channel_id), timeout=TIMEOUT) as res:
