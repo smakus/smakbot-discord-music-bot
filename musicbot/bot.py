@@ -5043,6 +5043,9 @@ class MusicBot(discord.Client):
                     "extractor": None,
                     "url": url,
                     "__force_stream": True,
+                    # What a stream entry plays (entry.url): without it the
+                    # entry has no URL and playback fails.
+                    "__input_subject": url,
                     "somafm_id": found["id"],
                     "somafm_channel": found.get("title", found["id"]),
                 }
