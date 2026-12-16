@@ -79,7 +79,7 @@ from .permissions import PermissionGroup, Permissions, PermissionsDefaults
 from .player import MusicPlayer
 from .request_history import REQUEST_HISTORY_FILE, RequestHistory, not_a_request
 from .stream_history import STREAM_HISTORY_FILE, StreamHistory
-from . import somafm
+from . import radio, somafm
 from .status_api import start_status_api
 from .playlist import Playlist
 from .spotify import Spotify
@@ -237,6 +237,11 @@ class MusicBot(discord.Client):
         self.stream_history = StreamHistory(
             self.config.config_file.parent / STREAM_HISTORY_FILE
         )
+        # Smakbot: internet radio stations, every provider alike (radio.py).
+        self.radio = radio.Radio([
+            somafm.SomaFM(),
+            radio.StaticStations(self.config.config_file.parent / radio.RADIO_STATIONS_FILE),
+        ])
         self.downloader = downloader.Downloader(self)
 
         # Factory function for server specific data objects.
@@ -1076,9 +1081,9 @@ class MusicBot(discord.Client):
         await self._handle_guild_auto_pause(player)
         await self.reset_player_inactivity(player)
         await self.update_now_playing_status()
-        # Smakbot: a SomaFM channel shows the track on it now (somafm.py).
-        if getattr(entry, "info", None) is not None and entry.info.get("somafm_id", None):
-            self.create_task(self._somafm_track_watch(player, entry), name="MB_SomaFMTrack")
+        # Smakbot: a radio station shows the track on it now, where its provider knows it (radio.py).
+        if getattr(entry, "info", None) is not None and entry.info.get("radio_key", None):
+            self.create_task(self._radio_track_watch(player, entry), name="MB_RadioTrack")
         # manage the cache since we may have downloaded something.
         if isinstance(entry, URLPlaylistEntry):
             self.filecache.handle_new_cache_entry(entry)
@@ -1673,15 +1678,15 @@ class MusicBot(discord.Client):
             author = getattr(entry, "author", None)
             return author.display_name if author is not None else ""
 
-        # Smakbot: the default status, "<title> · <who queued it>"; a SomaFM
-        # channel shows its track: "<artist> - <track> · SomaFM <channel>".
+        # Smakbot: the default status, "<title> · <who queued it>"; a radio
+        # station shows its track: "<artist> - <track> · <station>".
         def default_status(entry: Any) -> str:
             info = getattr(entry, "info", None)
-            track = info.get("track", None) if info is not None and info.get("somafm_id", None) else None
+            track = info.get("track", None) if info is not None and info.get("radio_key", None) else None
             if track:
                 artist = entry.info.get("artist", None)
                 song = f"{artist} - {track}" if artist else track
-                suffix = f" · SomaFM {entry.info.get('somafm_channel', '')}".rstrip()
+                suffix = f" · {entry.info.get('radio_name', '')}".rstrip(" ·")
                 return song[: 128 - len(suffix)] + suffix
             title = entry.title.strip()
             who = entry_author_name(entry)
@@ -4837,6 +4842,8 @@ class MusicBot(discord.Client):
             "The URL may be actual streaming media, like Twitch, Youtube, or a shoutcast like service.\n"
             "You can also use non-streamed media to play it without downloading it.\n"
             "Note: FFmpeg may drop the stream randomly or if connection hiccups happen.\n"
+            "Smakbot: a radio station's own URL (or one of its streams) plays that station,\n"
+            "with its name, what's on it now and its stats (status API /stations lists them).\n"
         ),
     )
     async def cmd_stream(
@@ -4870,6 +4877,15 @@ class MusicBot(discord.Client):
                 "Karaoke mode is enabled, please try again when its disabled!",
             )
 
+        # Smakbot: a radio station, from any provider (radio.py).
+        try:
+            station, how = await self.radio.station_for_url(self.session, song_url)
+        except Exception:  # pylint: disable=broad-exception-caught
+            log.warning("Radio station lookup failed for %s", song_url, exc_info=True)
+            station, how = None, None
+        if station is not None:
+            return await self._stream_station(ssd_, player, channel, author, station, song_url if how == "stream" else None)
+
         async with channel.typing():
             # TODO: find more streams to test.
             # NOTE: this will return a URL if one was given but ytdl doesn't support it.
@@ -4898,7 +4914,7 @@ class MusicBot(discord.Client):
             if info.url != info.title:
                 self._do_song_blocklist_check(info.title)
 
-            await player.playlist.add_stream_from_info(
+            _, position = await player.playlist.add_stream_from_info(
                 info, channel=channel, author=author, head=False
             )
 
@@ -4906,41 +4922,85 @@ class MusicBot(discord.Client):
                 player.play()
 
         return Response(
-            _D("Now streaming track `%(track)s`", ssd_) % {"track": info.title},
+            _D("Now streaming track `%(track)s`", ssd_) % {"track": info.title}
+            + self._stream_ahead_note(player, position, ssd_),
         )
 
-    async def _somafm_track_watch(self, player: MusicPlayer, entry: Any) -> None:
+    async def _stream_station(
+        self,
+        ssd_: Optional[GuildSpecificData],
+        player: MusicPlayer,
+        channel: GuildMessageableChannels,
+        author: discord.Member,
+        station: "radio.Station",
+        url: Optional[str],
+    ) -> CommandResponse:
         """
-        Smakbot: while a SomaFM channel is the current entry, keep its
+        Smakbot: queue a radio station as a stream: `url` if one of its
+        streams was given, else its provider's best one.
+        """
+        async with channel.typing():
+            if not url:
+                try:
+                    url = await self.radio.stream_url(self.session, station)  # type: ignore[arg-type]
+                except Exception as e:  # pylint: disable=broad-exception-caught
+                    log.warning("Stream for %s failed: %s", station["key"], e)
+                    url = None
+            if not url:
+                raise exceptions.CommandError(
+                    "Couldn't get the stream for %(name)s.", fmt_args={"name": station["name"]}
+                )
+            info = downloader.YtdlpResponseDict(radio.stream_info(station, url))
+            self._do_song_blocklist_check(info.url)
+            self._do_song_blocklist_check(info.title)
+            _, position = await player.playlist.add_stream_from_info(
+                info, channel=channel, author=author, head=False
+            )
+            if player.is_stopped:
+                player.play()
+
+        genre = str(station.get("genre") or "").split("|")[0].strip()
+        desc = str(station.get("description") or "").strip()
+        text = _D("Now streaming `%(track)s`", ssd_) % {"track": info.title}
+        if genre:
+            text += f" ({genre})"
+        if desc:
+            text += f": {desc}"
+        return Response(text + self._stream_ahead_note(player, position, ssd_))
+
+    async def _radio_track_watch(self, player: MusicPlayer, entry: Any) -> None:
+        """
+        Smakbot: while a radio station is the current entry, keep its
         artist/track (status API) and the Discord status on what's playing on
-        it now, from SomaFM's song list.
+        it now, where its provider knows (radio.py); polled once a minute.
         """
         last = None
+        key = entry.info["radio_key"]
         while player.current_entry is entry and not self.logout_called:
+            song = None
             try:
-                song = (
-                    await somafm.now_playing(self.session, entry.info["somafm_id"])
-                    if self.session
-                    else None
-                )
+                station = await self.radio.by_key(self.session, key) if self.session else None
+                if station is not None:
+                    song = await self.radio.now_playing(self.session, station)  # type: ignore[arg-type]
+                    if song is None and last is None and type(station["_provider"]).now_playing is radio.Provider.now_playing:
+                        return  # this provider doesn't know what's playing: nothing to watch
             except Exception as e:  # pylint: disable=broad-exception-caught
-                log.debug("SomaFM now playing failed: %s", e)
-                song = None
+                log.debug("Radio now playing for %s failed: %s", key, e)
             if song and song != last and player.current_entry is entry:
                 last = song
                 entry.info["artist"] = song["artist"] or None
                 entry.info["track"] = song["title"]
                 entry.info["album"] = song["album"] or None
-                log.debug("SomaFM %s: %s - %s", entry.info["somafm_id"], song["artist"], song["title"])
+                log.debug("Radio %s: %s - %s", key, song["artist"], song["title"])
                 await self.update_now_playing_status()
-            await asyncio.sleep(somafm.NOW_PLAYING_POLL)
+            await asyncio.sleep(radio.NOW_PLAYING_POLL)
 
     def _stream_ahead_note(
         self, player: MusicPlayer, position: int, ssd_: Optional[GuildSpecificData]
     ) -> str:
         """
         Smakbot: a reminder when what was just queued waits behind a live
-        stream (SomaFM, !stream), which plays until it's skipped; or ''.
+        stream (a radio station, !stream), which plays until it's skipped; or ''.
         `position` is the new entry's place in the queue (1 = next).
         """
         ahead = []
@@ -4965,7 +5025,7 @@ class MusicBot(discord.Client):
 
     @command_helper(
         usage=["{cmd} [COUNT]"],
-        desc=_Dd("Smakbot: the most streamed radio channels (SomaFM), kept apart from song plays.\n"),
+        desc=_Dd("Smakbot: the most streamed radio stations, kept apart from song plays.\n"),
     )
     async def cmd_topstreams(
         self, ssd_: Optional[GuildSpecificData], count: str = "10"
@@ -4983,105 +5043,7 @@ class MusicBot(discord.Client):
             f"{r['minutes']} min" + (f" (mostly {r['top_listener']})" if r["top_listener"] else "")
             for i, r in enumerate(rows, start=1)
         ]
-        return Response(_D("Most streamed channels:", ssd_) + "\n" + "\n".join(lines))
-
-    # Smakbot: SomaFM internet radio (somafm.py).
-    @command_helper(
-        usage=[
-            "{cmd}\n" + _Dd("    List the SomaFM channels.\n"),
-            "{cmd} <CHANNEL>\n"
-            + _Dd("    Stream a SomaFM channel, by name: groove salad, secret agent, drone zone …\n"),
-        ],
-        desc=_Dd(
-            "Stream SomaFM internet radio (somafm.com), listener-supported and commercial-free.\n"
-            "The channel is queued as a live stream, like the stream command; skip it to move on.\n"
-        ),
-    )
-    async def cmd_somafm(
-        self,
-        ssd_: Optional[GuildSpecificData],
-        player: MusicPlayer,
-        channel: GuildMessageableChannels,
-        author: discord.Member,
-        permissions: PermissionGroup,
-        message: discord.Message,
-        leftover_args: List[str],
-        name: str = "",
-    ) -> CommandResponse:
-        """
-        List SomaFM's channels, or queue one as a stream.
-        """
-        if not self.session:
-            raise exceptions.CommandError("SomaFM can't be reached right now.")
-        try:
-            channels = await somafm.get_channels(self.session)
-        except Exception as e:
-            log.warning("SomaFM channel list failed: %s", e)
-            raise exceptions.CommandError("SomaFM can't be reached right now.") from e
-
-        asked = " ".join([name, *leftover_args]).strip()
-        if not asked:
-            lines = [
-                f"**{genre}**: " + ", ".join(str(c.get("title", c["id"])) for c in chans)
-                for genre, chans in somafm.by_genre(channels)
-            ]
-            return Response(
-                _D("SomaFM channels (`%(cmd)s <name>` to play one):", ssd_)
-                % {"cmd": f"{ssd_.command_prefix if ssd_ else self.config.command_prefix}somafm"}
-                + "\n" + "\n".join(lines)
-            )
-
-        found = somafm.find_channel(channels, asked)
-        if not found:
-            raise exceptions.CommandError(
-                "No SomaFM channel called `%(name)s`. Use the somafm command alone to list them.",
-                fmt_args={"name": asked},
-            )
-
-        await self._do_cmd_unpause_check(player, channel, author, message)
-        if (
-            permissions.max_songs
-            and player.playlist.count_for_user(author) >= permissions.max_songs
-        ):
-            raise exceptions.PermissionsError(
-                "You have reached your enqueued song limit (%(max)s)",
-                fmt_args={"max": permissions.max_songs},
-            )
-        if player.karaoke_mode and not permissions.bypass_karaoke_mode:
-            raise exceptions.PermissionsError(
-                "Karaoke mode is enabled, please try again when its disabled!",
-            )
-
-        async with channel.typing():
-            try:
-                url = await somafm.stream_url(self.session, found)
-            except Exception as e:
-                log.warning("SomaFM playlist for %s failed: %s", found.get("id"), e)
-                url = None
-            if not url:
-                raise exceptions.CommandError(
-                    "Couldn't get the stream for SomaFM %(name)s.",
-                    fmt_args={"name": found.get("title", found["id"])},
-                )
-            info = downloader.YtdlpResponseDict(somafm.stream_info(found, url))
-            title = info.title
-            self._do_song_blocklist_check(info.url)
-            self._do_song_blocklist_check(info.title)
-            _, position = await player.playlist.add_stream_from_info(
-                info, channel=channel, author=author, head=False
-            )
-            if player.is_stopped:
-                player.play()
-
-        return Response(
-            _D("Now streaming `%(track)s` (%(genre)s): %(desc)s", ssd_)
-            % {
-                "track": title,
-                "genre": found.get("genre", "radio"),
-                "desc": found.get("description", ""),
-            }
-            + self._stream_ahead_note(player, position, ssd_),
-        )
+        return Response(_D("Most streamed stations:", ssd_) + "\n" + "\n".join(lines))
 
     # TODO: cmd_streamnext maybe
 

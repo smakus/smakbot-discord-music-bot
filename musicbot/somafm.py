@@ -1,78 +1,41 @@
 """
-Smakbot: SomaFM internet radio (https://somafm.com), for the somafm command.
+Smakbot: SomaFM internet radio (https://somafm.com), one radio provider among
+others (radio.py), with nothing of its own beyond where its stations come
+from.
 
-SomaFM publishes its channels as JSON (id, title, genre, description and
-playlist files per format). A channel is asked for by name as people say it
-("groove salad", "secret agent", "beatblender", "drone zone"); find_channel()
-picks the best match. Each channel has playlists (.pls) listing a few mirror
-stream URLs; stream_url() takes the highest-quality one, 256k MP3 where SomaFM
-has it (https://ice2.somafm.com/groovesalad-256-mp3), else 128k AAC. It is
-queued as a stream, like the stream command, without yt-dlp (which would try
-to read an endless stream).
+SomaFM publishes its channels as JSON (id, title, genre, description,
+listeners and playlist files per format). Each channel has playlists (.pls)
+listing a few mirror stream URLs; stream_url() takes the highest-quality one,
+256k MP3 where SomaFM has it (https://ice2.somafm.com/groovesalad-256-mp3),
+else 128k AAC.
 
 The channel list is cached for CHANNELS_TTL; if SomaFM can't be reached, the
 last list is used when there is one.
 
-While a channel plays, now_playing() reads what's on it from SomaFM's song
-list (artist, title, album), polled once a minute (NOW_PLAYING_POLL) by the bot:
-it becomes the Discord status and the status API's artist/track.
+now_playing() reads what's on a channel from SomaFM's song list (artist,
+title, album); the bot polls it once a minute (radio.NOW_PLAYING_POLL).
 """
 
-import difflib
 import logging
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 import aiohttp
+
+from . import radio
 
 log = logging.getLogger(__name__)
 
 CHANNELS_URL = "https://api.somafm.com/channels.json"
 CHANNELS_TTL = 6 * 3600
 SONGS_URL = "https://api.somafm.com/songs/{id}.json"
-NOW_PLAYING_POLL = 60  # once a minute: kind to SomaFM; a track change shows up within a minute
 TIMEOUT = aiohttp.ClientTimeout(total=10)
 
 Channel = Dict[str, Any]
 
 _cache: Tuple[float, List[Channel]] = (0.0, [])
-
-
-def _squash(text: str) -> str:
-    """'Groove Salad Classic' -> 'groovesaladclassic'."""
-    return re.sub(r"[^a-z0-9]", "", str(text or "").lower())
-
-
-def _query(text: str) -> str:
-    """What was asked for, without "SomaFM" or "radio" around it."""
-    q = re.sub(r"\b(?:soma\s*fm|soma|radio|station|channel|stream)\b", " ", str(text or ""), flags=re.I)
-    return _squash(q)
-
-
-def find_channel(channels: List[Channel], asked: str) -> Optional[Channel]:
-    """
-    The channel meant by `asked`: its id or title exactly, then the one whose
-    id or title starts with it, then contains it (shortest first, so "groove
-    salad" is Groove Salad rather than Groove Salad Classic), then a close
-    spelling ("grove salad"). None if nothing is close.
-    """
-    want = _query(asked)
-    if not want:
-        return None
-    keyed = [(c, _squash(c.get("id", "")), _squash(c.get("title", ""))) for c in channels]
-    for test in (
-        lambda i, t: want in (i, t),
-        lambda i, t: i.startswith(want) or t.startswith(want),
-        lambda i, t: want in i or want in t,
-    ):
-        hits = [(c, i, t) for c, i, t in keyed if test(i, t)]
-        if hits:
-            return min(hits, key=lambda h: len(h[2]))[0]
-    names = {t: c for c, _, t in keyed}
-    names.update({i: c for c, i, _ in keyed})
-    close = difflib.get_close_matches(want, list(names), n=1, cutoff=0.75)
-    return names[close[0]] if close else None
 
 
 def playlists_by_quality(channel: Channel) -> List[str]:
@@ -106,15 +69,6 @@ def parse_pls(text: str) -> List[str]:
         if m and m.group(2).lower().startswith(("http://", "https://")):
             found.append((int(m.group(1)), m.group(2)))
     return [url for _, url in sorted(found)]
-
-
-def by_genre(channels: List[Channel]) -> List[Tuple[str, List[Channel]]]:
-    """Channels grouped by their first genre, genres A–Z, titles A–Z within."""
-    groups: Dict[str, List[Channel]] = {}
-    for c in channels:
-        genre = (str(c.get("genre") or "other").split("|")[0].strip() or "other").lower()
-        groups.setdefault(genre, []).append(c)
-    return [(g, sorted(cs, key=lambda c: str(c.get("title", "")).lower())) for g, cs in sorted(groups.items())]
 
 
 async def get_channels(session: aiohttp.ClientSession) -> List[Channel]:
@@ -168,24 +122,6 @@ async def stream_url(session: aiohttp.ClientSession, channel: Channel) -> Option
     return None
 
 
-def stream_info(channel: Channel, url: str) -> Dict[str, Any]:
-    """
-    The entry info for queueing a channel's stream (bot wraps it in a
-    YtdlpResponseDict). __input_subject is what a stream entry plays: without
-    it the entry has no URL and playback fails (it did, before this).
-    """
-    title = f"SomaFM: {channel.get('title', channel['id'])}"
-    return {
-        "title": title,
-        "extractor": None,
-        "url": url,
-        "__input_subject": url,
-        "__force_stream": True,
-        "somafm_id": channel["id"],
-        "somafm_channel": channel.get("title", channel["id"]),
-    }
-
-
 async def now_playing(session: aiohttp.ClientSession, channel_id: str) -> Optional[Dict[str, str]]:
     """The track on a channel now, {artist, title, album}, or None."""
     async with session.get(SONGS_URL.format(id=channel_id), timeout=TIMEOUT) as res:
@@ -203,3 +139,42 @@ async def now_playing(session: aiohttp.ClientSession, channel_id: str) -> Option
         "title": title,
         "album": str(song.get("album") or "").strip(),
     }
+
+
+# A SomaFM stream URL names its channel: https://ice2.somafm.com/groovesalad-256-mp3
+_STREAM_PATH = re.compile(r"^/([a-z0-9]+)-\d+-[a-z0-9]+$", re.I)
+
+
+class SomaFM(radio.Provider):
+    """SomaFM's channels as radio stations."""
+
+    label = "SomaFM"
+
+    async def stations(self, session: aiohttp.ClientSession) -> List[radio.Station]:
+        return [
+            radio.make_station(
+                "SomaFM", c["id"], str(c.get("title") or c["id"]), f"https://somafm.com/{c['id']}/",
+                genre=c.get("genre"), description=c.get("description"),
+                listeners=int(c["listeners"]) if str(c.get("listeners", "")).isdigit() else None,
+                _channel=c,
+            )
+            for c in await get_channels(session)
+        ]
+
+    def match_url(self, station: radio.Station, url: str) -> Optional[str]:
+        parts = urlsplit(str(url or "").strip())
+        host = (parts.hostname or "").lower()
+        if host.endswith(".somafm.com") or host == "somafm.com":
+            m = _STREAM_PATH.match(parts.path.rstrip("/"))
+            if m and m.group(1).lower() == station["id"].lower():
+                return "stream"
+            pls = {radio.norm_url(p.get("url", "")) for p in station["_channel"].get("playlists") or []}
+            if radio.norm_url(url) in pls:
+                return "page"
+        return super().match_url(station, url)
+
+    async def stream_url(self, session: aiohttp.ClientSession, station: radio.Station) -> Optional[str]:
+        return await stream_url(session, station["_channel"])
+
+    async def now_playing(self, session: aiohttp.ClientSession, station: radio.Station) -> Optional[Dict[str, str]]:
+        return await now_playing(session, station["id"])
