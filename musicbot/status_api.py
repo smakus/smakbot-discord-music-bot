@@ -62,6 +62,15 @@ Who asks for the most songs (count 1-50, default 10), most first:
 
 ("songs": how many different songs they asked for.)
 
+    GET /top-streams[?count=<n>]
+
+The most streamed radio channels (stream_history.py), kept apart from the
+song stats above (count 1-50, default 10):
+
+    {"streams": [{"channel": "groovesalad", "title": "Groove Salad",
+                  "plays": 4, "minutes": 152, "top_listener": "smakus",
+                  "last": 1797397330.0}, ...]}
+
 Enabled with StatusApiPort (0 = off).
 There is no authentication: publish the port on 127.0.0.1 only.
 """
@@ -288,16 +297,25 @@ async def start_status_api(bot: "MusicBot", port: int) -> web.AppRunner:
         count = max(1, min(count, TOP_SONGS_MAX))
         return web.json_response({"requesters": bot.request_history.top_requesters(count)})
 
+    async def streams(request: web.Request) -> web.Response:
+        try:
+            count = int(request.query.get("count", "10"))
+        except ValueError:
+            count = 10
+        count = max(1, min(count, TOP_SONGS_MAX))
+        return web.json_response({"streams": bot.stream_history.top(count)})
+
     app = web.Application()
     app.router.add_get("/now-playing", now_playing)
     app.router.add_get("/queue", queue)
     app.router.add_get("/top-songs", top)
     app.router.add_get("/top-requesters", requesters)
+    app.router.add_get("/top-streams", streams)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", port).start()
     log.info(
-        "Status API: http://0.0.0.0:%s/now-playing, /queue, /top-songs and /top-requesters",
+        "Status API: http://0.0.0.0:%s/now-playing, /queue, /top-songs, /top-requesters and /top-streams",
         port,
     )
     return runner

@@ -458,6 +458,8 @@ class Playlist(EventEmitter, Serializable):
             or author.bot
             or entry.from_auto_playlist
             or not_a_request.get()
+            # A live stream isn't a song request: it's counted in stream_history.py.
+            or (isinstance(entry, StreamPlaylistEntry) and not entry.duration)
         ):
             return
         try:
