@@ -5036,20 +5036,8 @@ class MusicBot(discord.Client):
                     "Couldn't get the stream for SomaFM %(name)s.",
                     fmt_args={"name": found.get("title", found["id"])},
                 )
-            title = f"SomaFM: {found.get('title', found['id'])}"
-            info = downloader.YtdlpResponseDict(
-                {
-                    "title": title,
-                    "extractor": None,
-                    "url": url,
-                    "__force_stream": True,
-                    # What a stream entry plays (entry.url): without it the
-                    # entry has no URL and playback fails.
-                    "__input_subject": url,
-                    "somafm_id": found["id"],
-                    "somafm_channel": found.get("title", found["id"]),
-                }
-            )
+            info = downloader.YtdlpResponseDict(somafm.stream_info(found, url))
+            title = info.title
             self._do_song_blocklist_check(info.url)
             self._do_song_blocklist_check(info.title)
             _, position = await player.playlist.add_stream_from_info(
