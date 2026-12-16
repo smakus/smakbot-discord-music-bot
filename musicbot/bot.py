@@ -78,6 +78,7 @@ from .opus_loader import load_opus_lib
 from .permissions import PermissionGroup, Permissions, PermissionsDefaults
 from .player import MusicPlayer
 from .request_history import REQUEST_HISTORY_FILE, RequestHistory, not_a_request
+from . import somafm
 from .status_api import start_status_api
 from .playlist import Playlist
 from .spotify import Spotify
@@ -4889,6 +4890,105 @@ class MusicBot(discord.Client):
 
         return Response(
             _D("Now streaming track `%(track)s`", ssd_) % {"track": info.title},
+        )
+
+    # Smakbot: SomaFM internet radio (somafm.py).
+    @command_helper(
+        usage=[
+            "{cmd}\n" + _Dd("    List the SomaFM channels.\n"),
+            "{cmd} <CHANNEL>\n"
+            + _Dd("    Stream a SomaFM channel, by name: groove salad, secret agent, drone zone …\n"),
+        ],
+        desc=_Dd(
+            "Stream SomaFM internet radio (somafm.com), listener-supported and commercial-free.\n"
+            "The channel is queued as a live stream, like the stream command; skip it to move on.\n"
+        ),
+    )
+    async def cmd_somafm(
+        self,
+        ssd_: Optional[GuildSpecificData],
+        player: MusicPlayer,
+        channel: GuildMessageableChannels,
+        author: discord.Member,
+        permissions: PermissionGroup,
+        message: discord.Message,
+        leftover_args: List[str],
+        name: str = "",
+    ) -> CommandResponse:
+        """
+        List SomaFM's channels, or queue one as a stream.
+        """
+        if not self.session:
+            raise exceptions.CommandError("SomaFM can't be reached right now.")
+        try:
+            channels = await somafm.get_channels(self.session)
+        except Exception as e:
+            log.warning("SomaFM channel list failed: %s", e)
+            raise exceptions.CommandError("SomaFM can't be reached right now.") from e
+
+        asked = " ".join([name, *leftover_args]).strip()
+        if not asked:
+            lines = [
+                f"**{genre}**: " + ", ".join(str(c.get("title", c["id"])) for c in chans)
+                for genre, chans in somafm.by_genre(channels)
+            ]
+            return Response(
+                _D("SomaFM channels (`%(cmd)s <name>` to play one):", ssd_)
+                % {"cmd": f"{ssd_.command_prefix if ssd_ else self.config.command_prefix}somafm"}
+                + "\n" + "\n".join(lines)
+            )
+
+        found = somafm.find_channel(channels, asked)
+        if not found:
+            raise exceptions.CommandError(
+                "No SomaFM channel called `%(name)s`. Use the somafm command alone to list them.",
+                fmt_args={"name": asked},
+            )
+
+        await self._do_cmd_unpause_check(player, channel, author, message)
+        if (
+            permissions.max_songs
+            and player.playlist.count_for_user(author) >= permissions.max_songs
+        ):
+            raise exceptions.PermissionsError(
+                "You have reached your enqueued song limit (%(max)s)",
+                fmt_args={"max": permissions.max_songs},
+            )
+        if player.karaoke_mode and not permissions.bypass_karaoke_mode:
+            raise exceptions.PermissionsError(
+                "Karaoke mode is enabled, please try again when its disabled!",
+            )
+
+        async with channel.typing():
+            try:
+                url = await somafm.stream_url(self.session, found)
+            except Exception as e:
+                log.warning("SomaFM playlist for %s failed: %s", found.get("id"), e)
+                url = None
+            if not url:
+                raise exceptions.CommandError(
+                    "Couldn't get the stream for SomaFM %(name)s.",
+                    fmt_args={"name": found.get("title", found["id"])},
+                )
+            title = f"SomaFM: {found.get('title', found['id'])}"
+            info = downloader.YtdlpResponseDict(
+                {"title": title, "extractor": None, "url": url, "__force_stream": True}
+            )
+            self._do_song_blocklist_check(info.url)
+            self._do_song_blocklist_check(info.title)
+            await player.playlist.add_stream_from_info(
+                info, channel=channel, author=author, head=False
+            )
+            if player.is_stopped:
+                player.play()
+
+        return Response(
+            _D("Now streaming `%(track)s` (%(genre)s): %(desc)s", ssd_)
+            % {
+                "track": title,
+                "genre": found.get("genre", "radio"),
+                "desc": found.get("description", ""),
+            },
         )
 
     # TODO: cmd_streamnext maybe
