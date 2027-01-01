@@ -437,6 +437,12 @@ class MusicPlayer(EventEmitter, Serializable):
 
         async with self._play_lock:
             if self.is_stopped or _continue:
+                # Smakbot: keep the queue for when we're connected again. Taking an
+                # entry now would lose it, as the voice client refuses to play it.
+                if len(self.playlist) and not self.voice_client.is_connected():
+                    log.warning("Not connected to voice, leaving the queue as it is.")
+                    return
+
                 # Get the entry before we try to ready it, so it can be passed to error callbacks.
                 entry_up_next = self.playlist.peek()
                 try:
