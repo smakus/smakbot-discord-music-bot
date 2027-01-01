@@ -811,19 +811,8 @@ class MusicBot(discord.Client):
                     log.warning("Disconnect failed or was cancelled?")
 
         # Otherwise we need to connect to the given channel.
-        max_timeout = VOICE_CLIENT_RECONNECT_TIMEOUT * VOICE_CLIENT_MAX_RETRY_CONNECT
         for attempt in range(1, (VOICE_CLIENT_MAX_RETRY_CONNECT + 1)):
             timeout = attempt * VOICE_CLIENT_RECONNECT_TIMEOUT
-            if timeout > max_timeout:
-                log.critical(
-                    "MusicBot is unable to connect to the channel right now:  %(channel)s",
-                    {"channel": channel},
-                )
-                raise exceptions.CommandError(
-                    "MusicBot could not connect to the channel.\n"
-                    "Try again later, or restart the bot if this continues."
-                )
-
             try:
                 client: discord.VoiceClient = await channel.connect(
                     timeout=timeout,
@@ -846,6 +835,15 @@ class MusicBot(discord.Client):
                 raise exceptions.CommandError(
                     "MusicBot connection to voice was cancelled. This is odd. Maybe restart?"
                 ) from e
+        else:
+            log.critical(
+                "MusicBot is unable to connect to the channel right now:  %(channel)s",
+                {"channel": channel},
+            )
+            raise exceptions.CommandError(
+                "MusicBot could not connect to the channel.\n"
+                "Try again later, or restart the bot if this continues."
+            )
 
         # request speaker automatically in stage channels.
         if isinstance(channel, discord.StageChannel):
@@ -1016,6 +1014,14 @@ class MusicBot(discord.Client):
         )
 
         async with self.aiolocks[_func_() + ":" + str(guild.id)]:
+            # Smakbot: a player can outlive its voice connection, see below.
+            player = self.players.get(guild.id)
+            if player and not player.voice_client.is_connected():
+                await self._reconnect_player(player, channel, create=create)
+                # It may have been disconnected (and removed) while we waited.
+                if guild.id in self.players:
+                    return self.players[guild.id]
+
             if deserialize:
                 voice_client = await self.get_voice_client(channel)
                 player = await self.deserialize_queue(guild, voice_client)
@@ -1047,6 +1053,51 @@ class MusicBot(discord.Client):
                     )
 
         return self.players[guild.id]
+
+    async def _reconnect_player(
+        self, player: MusicPlayer, channel: VoiceableChannel, *, create: bool
+    ) -> None:
+        """
+        Smakbot: give a player whose voice connection died a new one in `channel`.
+        The player is kept, and with it the queue, volume and repeat settings.
+
+        After an outage long enough for a new Discord session, discord.py forgets
+        its voice clients without any event, so the player stays behind with a
+        dead one and everything it tries to play fails.
+
+        :raises:  musicbot.exceptions.CommandError
+            If the connection is dead and `create` is not set, or connecting failed.
+        """
+        guild = channel.guild
+        old_vc = player.voice_client
+
+        # discord.py may be reconnecting by itself, let it finish.
+        if (
+            guild.voice_client is old_vc
+            and await self._voice_reconnected(guild, old_vc) is not None
+        ):
+            return
+        if self.players.get(guild.id) is not player:
+            return
+
+        if not create:
+            raise exceptions.CommandError(
+                "The bot is not in a voice channel.\n"
+                "Use the summon command to bring the bot to your voice channel."
+            )
+
+        log.warning(
+            "The player's voice connection is dead, reconnecting to:  %(guild)s/%(channel)s",
+            {"guild": guild.name, "channel": channel.name},
+        )
+        # Forced, or a client still trying to reconnect would carry on doing so.
+        if guild.voice_client is old_vc:
+            try:
+                await old_vc.disconnect(force=True)
+            except (asyncio.exceptions.CancelledError, asyncio.exceptions.TimeoutError):
+                log.debug("Disconnecting the dead VoiceClient failed.")
+
+        player.voice_client = await self.get_voice_client(channel)
 
     def _init_player(
         self, player: MusicPlayer, *, guild: Optional[discord.Guild] = None
@@ -3610,11 +3661,7 @@ class MusicBot(discord.Client):
 
             entries: List[EntryTypes] = []
             if info:
-                _player = self.get_player_in(guild)
-                if _player is None:
-                    player = await self.get_player(voice_channel, create=True)
-                else:
-                    player = _player
+                player = await self.get_player(voice_channel, create=True)
                 entries, _pos = await player.playlist.import_from_info(
                     info,
                     head=False,
@@ -5479,8 +5526,18 @@ class MusicBot(discord.Client):
                 )
 
             # either move an existing VoiceClient / MusicPlayer pair or make them.
+            # Smakbot: moving only works with a live connection. Without one the bot
+            # shows up in the channel but can't play, so get_player reconnects it.
             player = self.get_player_in(guild)
-            if player and player.voice_client and guild == author.voice.channel.guild:
+            moving = bool(player and player.voice_client.is_connected())
+            if not moving:
+                player = await self.get_player(
+                    author.voice.channel,
+                    create=True,
+                    deserialize=self.config.persistent_queue,
+                )
+            # (it may also have come back by itself, in the channel it was in.)
+            if moving or player.voice_client.channel != author.voice.channel:
                 # NOTE:  .move_to() does not support setting self-deafen flag,
                 # nor respect flags set in initial connect call.
                 # TODO: keep tabs on how this changes in later versions of d.py.
@@ -5489,15 +5546,8 @@ class MusicBot(discord.Client):
                     channel=author.voice.channel,
                     self_deaf=self.config.self_deafen,
                 )
-            else:
-                player = await self.get_player(
-                    author.voice.channel,
-                    create=True,
-                    deserialize=self.config.persistent_queue,
-                )
-
-                if player.is_stopped:
-                    player.play()
+            if not moving and player.is_stopped:
+                player.play()
 
             log.info(
                 "Joining %(guild)s/%(channel)s",
